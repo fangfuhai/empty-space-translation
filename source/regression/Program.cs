@@ -30,6 +30,86 @@ async Task RejectAsync(Func<Task> action)
     try { await action(); } catch (InvalidDataException) { return; }
     throw new Exception("Expected InvalidDataException");
 }
+await Check("memory candidates never become trusted by repetition, confirmation persists", () => Sync(() =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), "SpaceTranslate-memory-" + Guid.NewGuid());
+    string path = Path.Combine(dir, "translation-memory.json");
+    try
+    {
+        var memory = new TranslationMemory(path);
+        var item = new MemoryItem("还有货", "It is still in stock.", "en", TranslationMemory.Context(new Settings()), false, DateTimeOffset.Now);
+        memory.Observe(item); memory.Observe(item); Equal(1,memory.Phrases.Count);
+        Equal<string?>(null,memory.Find(item.Source,item.Language,item.Context));
+        memory.Confirm(item,item.Target);
+        Equal(item.Target,new TranslationMemory(path).Find(item.Source,item.Language,item.Context));
+        Equal<string?>(null,memory.Find("还有货吗",item.Language,item.Context));
+        Equal<string?>(null,memory.Find(item.Source,"zh",item.Context));
+        Equal<string?>(null,memory.Find(item.Source,item.Language,TranslationMemory.Context(new Settings { Model="different" })));
+        memory.Reject(item);
+        Equal(0,memory.Phrases.Count); Equal(1,memory.Errors.Count);
+        memory.Observe(item); Equal(0,memory.Phrases.Count);
+        Reject(()=>memory.Confirm(item,item.Target));
+        memory.Confirm(item,"Still in stock.");
+        Equal("Still in stock.",memory.Find(item.Source,item.Language,item.Context));
+        memory.Clear(); Equal(0,new TranslationMemory(path).Errors.Count);
+    }
+    finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+}));
+await Check("memory collection excludes long text numbers contacts and preserves punctuation", () => Sync(() =>
+{
+    Equal(true,TranslationMemory.Eligible("还有货吗？"));
+    foreach(string source in new[] { "价格为100", "name@example.com", "https://example.com", "hello\nworld", new string('字',31) }) Equal(false,TranslationMemory.Eligible(source));
+    Equal(false,new Settings().EnableMemory);
+}));
+await Check("failed correction persistence blocks the old cache in the current session", () => Sync(() =>
+{
+    string dir=Path.Combine(Path.GetTempPath(),"SpaceTranslate-memory-"+Guid.NewGuid());
+    string path=Path.Combine(dir,"translation-memory.json");
+    try
+    {
+        var memory=new TranslationMemory(path);
+        var item=new MemoryItem("我会的","I can do that.","en",TranslationMemory.Context(new Settings()),false,DateTimeOffset.Now);
+        memory.Confirm(item,item.Target);
+        Directory.CreateDirectory(path+".tmp");
+        try { memory.Reject(item); throw new Exception("Expected write failure"); }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
+        Equal<string?>(null,memory.Find(item.Source,item.Language,item.Context));
+        Directory.Delete(path+".tmp"); memory.Reject(item);
+        Equal<string?>(null,new TranslationMemory(path).Find(item.Source,item.Language,item.Context));
+        File.WriteAllText(path,"broken json");
+        try { _=new TranslationMemory(path); throw new Exception("Expected invalid file failure"); }
+        catch (JsonException) { }
+    }
+    finally { if(Directory.Exists(dir)) Directory.Delete(dir,true); }
+}));
+await Check("double backspace requires two physical releases and fires once", () => Sync(() =>
+{
+    var gesture=new CorrectionGesture();
+    var item=new MemoryItem("还有货","Is there stock?","en",new string('A',64),false,DateTimeOffset.Now);
+    gesture.Arm(item,"editor",100,1000);
+    Equal<MemoryItem?>(null,gesture.Input(8,true,false,false,"editor",101,1100));
+    Equal<MemoryItem?>(null,gesture.Input(8,false,false,false,"editor",102,1150));
+    Equal<MemoryItem?>(null,gesture.Input(8,true,false,false,"editor",103,1200));
+    Equal(item,gesture.Input(8,false,false,false,"editor",104,1250));
+    Equal<MemoryItem?>(null,gesture.Input(8,false,false,false,"editor",105,1300));
+}));
+await Check("double backspace rejects repeat, typing, focus changes, modifiers and stale delivery", () => Sync(() =>
+{
+    var item=new MemoryItem("还有货","Is there stock?","en",new string('A',64),false,DateTimeOffset.Now);
+    foreach (string scenario in new[] { "repeat", "typing", "focus", "modifier", "ime", "gap", "expired", "slow", "reset", "focus-return" })
+    {
+        var g=new CorrectionGesture(); g.Arm(item,"editor",100,1000);
+        g.Input(8,true,false,false,"editor",101,1100);
+        if(scenario=="repeat") g.Input(8,true,false,false,"editor",102,1120);
+        if(scenario=="typing") g.Input(65,true,false,false,"editor",102,1120);
+        if(scenario=="reset") g.Reset();
+        if(scenario=="focus-return") g.Check("other",1120);
+        g.Input(8,false,scenario=="modifier",scenario=="ime",scenario=="focus"?"other":"editor",scenario=="gap"?103:102,scenario=="expired"?12000:1150);
+        g.Input(8,true,false,false,"editor",103,scenario=="slow"?2000:1200);
+        Equal<MemoryItem?>(null,g.Input(8,false,false,false,"editor",104,scenario=="slow"?2050:1250));
+    }
+}));
 await Check("future commitment exact replies preserve punctuation and glossary priority", async () =>
 {
     using var client = new OllamaClient(new Settings(), new MockHandler(_ => throw new Exception("Unexpected model request")));

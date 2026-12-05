@@ -32,3 +32,7 @@ SpaceTranslate-export-*.zip
 .vscode/
 Thumbs.db
 .DS_Store
+
+# Private translation memory (never publish)
+translation-memory.json
+translation-memory.json.tmp

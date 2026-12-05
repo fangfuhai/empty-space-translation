@@ -25,10 +25,11 @@ public sealed class Settings
     public string EnglishHotkey { get; set; } = "Ctrl+Alt+E";
     public string ChineseHotkey { get; set; } = "Ctrl+Alt+Z";
     public bool LogDiagnostics { get; set; } = true;
+    public bool EnableMemory { get; set; } = false;
     public string TargetLanguage { get; set; } = "en";
     [System.Text.Json.Serialization.JsonIgnore] public Terminology Terms { get; set; } = Terminology.Empty;
     [System.Text.Json.Serialization.JsonIgnore] public Action<string>? Log { get; set; }
-    [System.Text.Json.Serialization.JsonIgnore] public string BuildStamp { get; } = "ST-20261109-V112-Startup";
+    [System.Text.Json.Serialization.JsonIgnore] public string BuildStamp { get; } = "ST-20261206-V113-Memory";
     public string EnglishPrompt { get; set; } = "Translate the user message into natural, concise English for everyday business customer chats on WhatsApp, Instagram or Facebook. Preserve meaning, uncertainty, negation and questions. Do not answer the message. Never add greetings, sales claims, guarantees, delivery promises, discounts or other commercial commitments. Preserve amounts, quantities, dates, models, currencies and units. Do not convert units or currencies. Use conversational language, not formal corporate prose. Output ONLY the translation without commentary, labels or quote wrappers.";
     public string ChinesePrompt { get; set; } = "Translate the user message into natural simplified Chinese. Preserve meaning, uncertainty, negation, questions, prices, quantities, dates, product models, currencies and units. Do not answer questions or add explanations, guarantees or commercial commitments. Do not convert units or currencies. Output ONLY the translated message, without commentary or quote wrappers.";
     public void Validate()

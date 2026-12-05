@@ -97,6 +97,9 @@ internal sealed class MainForm : Form
     private CancellationTokenSource? prepareToken;
     private volatile CancellationTokenSource? activeToken;
     private long revision;
+    private TranslationMemory? memory;
+    private readonly CorrectionGesture correction = new();
+    private MemoryItem? lastTranslation;
     private bool ready, paused, starting, exiting;
     private long popupUntil;
     private Work? work;
@@ -132,7 +135,7 @@ internal sealed class MainForm : Form
         client = new(cfg); paused = File.Exists(pausePath);
         Text = "空格翻译 " + cfg.BuildStamp; AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10); BackColor = BrandTheme.Background; ForeColor = BrandTheme.Ink;
-        ClientSize = new Size(620, 562); FormBorderStyle = FormBorderStyle.FixedSingle;
+        ClientSize = new Size(620, 615); FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         activeIcon = BrandIcons.Load("app", SystemInformation.SmallIconSize.Width);
         pausedIcon = BrandIcons.Load("paused", SystemInformation.SmallIconSize.Width);
@@ -223,6 +226,23 @@ internal sealed class MainForm : Form
                 Notice("开机启动设置失败，请检查当前用户的注册表权限。");
             }
         };
+        try { memory = new TranslationMemory(Path.Combine(Program.DataDirectory, "translation-memory.json")); }
+        catch { Notice("本地记忆文件无法读取，记忆功能已停用，原文件保留。"); }
+        var memoryCheck = new CheckBox { Text = "短句记忆与双退格纠错（原文、译文仅保存在本机）", AutoSize = true, Location = new Point(35, 554), Checked = cfg.EnableMemory, Enabled = memory != null };
+        Controls.Add(memoryCheck);
+        bool changingMemory = false;
+        memoryCheck.CheckedChanged += (_, _) =>
+        {
+            if (changingMemory) return;
+            bool previous = cfg.EnableMemory; cfg.EnableMemory = memoryCheck.Checked; correction.Reset(); lastTranslation = null;
+            try { cfg.Save(Program.ConfigPath); }
+            catch { cfg.EnableMemory = previous; changingMemory = true; memoryCheck.Checked = previous; changingMemory = false; Notice("记忆开关保存失败，下次启动仍使用旧设置。"); }
+        };
+        var memoryLink = new LinkLabel { Text = "管理短句 / 查看纠错记录", AutoSize = true, Location = new Point(35, 584) };
+        memoryLink.LinkClicked += (_, _) => { if (memory != null) { correction.Reset(); MemoryUi.Open(this, memory); } };
+        Controls.Add(memoryLink);
+        menu.Items.Add("管理本地短句与错误记录…", null, (_, _) => { if (memory != null) { correction.Reset(); MemoryUi.Open(this, memory); } });
+        menu.Items.Add("标记上次译文错误", null, (_, _) => { if (lastTranslation is { } item) RejectTranslation(item); else Notice("没有可关联的译文，请先开启记忆功能并完成翻译。"); });
         popup.ConfigureLanguage(cfg.TargetLanguage, SelectLanguage);
         menu.Items.Add(languageMenu);
         menu.Items.Add("选择目标语言（右下角）", null, (_, _) => { Notice("选择下一次双空格翻译的目标语言。"); popupUntil = Environment.TickCount64 + 15000; });
@@ -260,7 +280,7 @@ internal sealed class MainForm : Form
                 {
                     string focus = Native.FocusStamp(); long v = Interlocked.Read(ref revision);
                     Post(() => _ = TranslateAsync(true, true, focus, v));
-                });
+                }, CorrectionInput);
                 Program.Log(cfg, $"START Exe={Application.ExecutablePath} Build={cfg.BuildStamp} Model={cfg.Model} Diagnostics={cfg.LogDiagnostics}");
                 await CheckAsync();
             }
@@ -300,6 +320,33 @@ internal sealed class MainForm : Form
         }
         base.WndProc(ref m);
     }
+    private void CorrectionInput(int key, bool down, bool modifiers)
+    {
+        long rev = Interlocked.Read(ref revision), now = Environment.TickCount64;
+        string focus = Native.FocusStamp(); bool composing = key == 8 && Native.Composing();
+        Post(() =>
+        {
+            if (!cfg.EnableMemory || paused || exiting || key == 0) { correction.Reset(); return; }
+            if (correction.Input(key, down, modifiers, composing, focus, rev, now) is { } item) RejectTranslation(item);
+        });
+    }
+    private void RejectTranslation(MemoryItem item)
+    {
+        correction.Reset(); lastTranslation = null;
+        if (memory == null || !cfg.EnableMemory) return;
+        try { memory.Reject(item); Notice("已移除对应短句记忆，并保存本地错误记录。退格仍正常删字。"); }
+        catch { Notice("纠错保存失败，本次会话已阻止复用；重启前请检查记忆文件权限。"); }
+    }
+    private void RememberDelivery(string source, string target, string language, string context, bool inPlace, string focus, long deliveryRevision)
+    {
+        correction.Reset();
+        if (!cfg.EnableMemory || memory == null) return;
+        var item = new MemoryItem(source.Trim(), target, language, context, false, DateTimeOffset.Now);
+        lastTranslation = item;
+        if (inPlace) correction.Arm(item, focus, deliveryRevision, Environment.TickCount64);
+        try { memory.Observe(item); }
+        catch { Notice("翻译已交付，但短句记录保存失败。"); }
+    }
     private void PhysicalActivity()
     {
         Interlocked.Increment(ref revision);
@@ -324,7 +371,7 @@ internal sealed class MainForm : Form
     private void Toggle()
     {
         if (!ready) { Notice("请先在主窗口准备翻译模型。"); return; }
-        paused = !paused; try { activeToken?.Cancel(); } catch (ObjectDisposedException) { }
+        paused = !paused; correction.Reset(); try { activeToken?.Cancel(); } catch (ObjectDisposedException) { }
         if (hooks != null) hooks.RequestReset();
         Program.Log(cfg, $"TOGGLE paused={paused}");
         try { if (paused) File.WriteAllText(pausePath, "1"); else File.Delete(pausePath); }
@@ -384,7 +431,7 @@ internal sealed class MainForm : Form
     private bool SafeStrict(Work job) => !paused && !exiting && !job.Cancel.IsCancellationRequested &&
         Interlocked.Read(ref revision) == job.Revision && Native.FocusStamp() == job.Focus;
     private bool SafeLoose(Work job) => !paused && !exiting && !job.Cancel.IsCancellationRequested;
-    private void DeliverTranslation(string output)
+    private bool DeliverTranslation(string output)
     {
         // Keep one failed delivery in memory only, so retrying does not rerun the model.
         undeliveredTranslation = output; retryCopy.Enabled = true;
@@ -394,11 +441,13 @@ internal sealed class MainForm : Form
             undeliveredTranslation = null; retryCopy.Enabled = false;
             Program.Log(cfg, "DELIVER clipboard_only");
             Notice("翻译完成，译文已放入剪贴板。\n按 Ctrl+V 手动粘贴。");
+            return true;
         }
         catch (Exception e)
         {
             Program.Log(cfg, "DELIVER failed " + e.GetType().Name);
             Notice("翻译完成，但未能写入剪贴板。\n关闭占用后，从托盘菜单“重试复制译文”。");
+            return false;
         }
     }
     private async Task<bool> AwaitSettle(int milliseconds, int stepMs, Work job, string focus, long rev)
@@ -435,6 +484,8 @@ internal sealed class MainForm : Form
         }
         finally { starting = false; }
         if (work != null) { Program.Log(cfg, "PRE work_already_exists english="+english); return; }
+        correction.Reset(); lastTranslation = null;
+        string memoryContext = TranslationMemory.Context(cfg);
         using var job = new Work(cfg.TimeoutSeconds, focus, Interlocked.Read(ref revision));
         job.Language = targetLanguage;
         // New languages have not passed native-speaker acceptance. Preserve the
@@ -508,7 +559,9 @@ internal sealed class MainForm : Form
             Program.Log(cfg, "MODEL begin_request");
             stage = "model";
             Program.Log(cfg, $"TARGET code={targetLanguage} terms={cfg.Terms.Entries.Count}");
-            output = await client.TranslateAsync(raw.Trim(), targetLanguage, job.Cancel.Token);
+            bool hasCustomTerm = cfg.Terms.Entries.Any(t => t.Language == targetLanguage && raw.Contains(t.Source, StringComparison.Ordinal));
+            output = cfg.EnableMemory && !hasCustomTerm ? memory?.Find(raw.Trim(), targetLanguage, memoryContext) : null;
+            output ??= await client.TranslateAsync(raw.Trim(), targetLanguage, job.Cancel.Token);
             Program.Log(cfg, $"MODEL end_request out_chars={output.Length}");
             if (!SafeLoose(job)) { Program.Log(cfg, "MODEL cancelled_by_pause_or_exit"); return; }
             if (job.CanReplace)
@@ -544,6 +597,7 @@ internal sealed class MainForm : Form
                     {
                         Native.Send(0x56, 0x11); selectedByUs = false; pasted = true;
                         undeliveredTranslation = null; retryCopy.Enabled = false;
+                        RememberDelivery(raw, output, targetLanguage, memoryContext, true, focus, captureRev);
                         await Task.Delay(cfg.PasteSettleMilliseconds);
                         Program.Log(cfg, "REPLACE success_pasted");
                     }
@@ -552,7 +606,7 @@ internal sealed class MainForm : Form
             if (!job.CanReplace && !pasted && SafeLoose(job))
             {
                 stage = "deliver";
-                DeliverTranslation(output);
+                if (DeliverTranslation(output)) RememberDelivery(raw, output, targetLanguage, memoryContext, false, focus, captureRev);
             }
         }
         catch (OperationCanceledException)
@@ -564,7 +618,8 @@ internal sealed class MainForm : Form
         catch (Exception e)
         {
             Program.Log(cfg, $"ERROR stage={stage} type={e.GetType().Name}");
-            if (!pasted && output != null && SafeLoose(job)) DeliverTranslation(output);
+            if (!pasted && output != null && SafeLoose(job))
+            { if (DeliverTranslation(output) && raw != null) RememberDelivery(raw, output, targetLanguage, memoryContext, false, focus, captureRev); }
             else Notice(pasted ? "文字已替换，但剪贴板恢复失败。" : Friendly(e));
         }
         finally
@@ -584,6 +639,7 @@ internal sealed class MainForm : Form
     }
     private void Tick()
     {
+        correction.Check(Native.FocusStamp(), Environment.TickCount64);
         if (work != null)
         {
             bool strict = SafeStrict(work);

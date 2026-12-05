@@ -83,10 +83,11 @@ internal sealed class InputHooks : IDisposable
     private readonly DoubleSpaceDetector detector;
     private readonly HashSet<int> held = [];
     private readonly Action activity, doubleSpace;
+    private readonly Action<int, bool, bool> correctionInput;
     internal volatile bool Enabled;
-    internal InputHooks(int interval, Action activity, Action doubleSpace)
+    internal InputHooks(int interval, Action activity, Action doubleSpace, Action<int, bool, bool> correctionInput)
     {
-        detector = new(interval); this.activity = activity; this.doubleSpace = doubleSpace;
+        detector = new(interval); this.activity = activity; this.doubleSpace = doubleSpace; this.correctionInput = correctionInput;
         thread = new Thread(Run) { IsBackground = true, Name = "SpaceTranslate input" };
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
         if (!installed.Wait(3000)) throw new IOException("无法启动键盘监听，请重启程序。");
@@ -139,6 +140,7 @@ internal sealed class InputHooks : IDisposable
                     if (down) { held.Add(key); activity(); }
                     else if (up) activity();
                     bool mods = held.Any(x => x is 16 or 17 or 18 or 91 or 92 or >= 160 and <= 165);
+                    if (down || up) correctionInput(Enabled && (k.Flags & 16) == 0 ? key : 0, down, mods);
                     if (!Enabled) detector.Reset();
                     else if (down) detector.KeyDown(key == 32, mods);
                     else if (up && detector.KeyUp(key == 32, mods, Environment.TickCount64)) doubleSpace();
@@ -155,13 +157,13 @@ internal sealed class InputHooks : IDisposable
         {
             var m = Marshal.PtrToStructure<Native.MouseData>(data);
             bool injected = m.Extra == Native.ExtraSignature;
-            if ((m.Flags & 1) == 0 && !injected) { detector.Reset(); activity(); }
+            if ((m.Flags & 1) == 0 && !injected) { detector.Reset(); activity(); correctionInput(0, false, false); }
         }
         else if (code >= 0 && message is 0x20A or 0x20E)
         {
             var m = Marshal.PtrToStructure<Native.MouseData>(data);
             bool injected = m.Extra == Native.ExtraSignature;
-            if ((m.Flags & 1) == 0 && !injected) detector.Reset();
+            if ((m.Flags & 1) == 0 && !injected) { detector.Reset(); correctionInput(0, false, false); }
         }
         return Native.CallNextHookEx(mouse, code, message, data);
     }
