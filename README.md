@@ -6,7 +6,30 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 
 当前版本 **1.1.4**，构建标识 `ST-20261220-V114-Daily`。作者为方赋海（Linthon）。
 
-**[下载空格翻译 1.1.4 · Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)** · [更新说明](docs/RELEASE-1.1.4.md) · [SHA-256 校验值](downloads/SHA256.txt)
+**[下载空格翻译 1.1.4 · Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)** · [项目历程](#项目历程) · [更新说明](docs/RELEASE-1.1.4.md) · [SHA-256 校验值](downloads/SHA256.txt)
+
+## 项目历程
+
+做外贸时，我常常需要一边核对价格和交期，一边回复客户。每写完一句话就切到翻译窗口，再把译文粘回来，很容易打断思路。我想把这个过程缩短到两次空格，同时把最后的发送决定留给自己。
+
+这是我的第一个开源项目。我从日常沟通中整理需求，确定双空格触发、切窗保护和双退格纠错等交互方式，与 GPT 一起开发，再用真实场景试用。遇到有代表性的错译，就把它改写成可以反复测试的例子。例如，库存回复“还有货”被译成了问句，于是后来同时测试“还有货”和“还有货吗？”，也检查带否定和附加条件的长句。
+
+| 首次上传 | 版本 | 这一版解决的问题 | 原始提交 |
+| --- | --- | --- | --- |
+| 2026-10-02 | [1.0.15](docs/RELEASE-1.0.15.md) | 把翻译放回输入框。切窗或继续打字时，译文转交剪贴板，避免覆盖新内容。 | [`454d45d`](https://github.com/fangfuhai/empty-space-translation/commit/454d45df120cd50d2e2e2c25071aac28445581d5) |
+| 2026-10-02 | [1.1.0 Preview](docs/RELEASE-1.1.0-preview.md) | 让使用者从 TXT 导入行业术语，试用七种新增目标语言，并导出诊断日志。 | [`454d45d`](https://github.com/fangfuhai/empty-space-translation/commit/454d45df120cd50d2e2e2c25071aac28445581d5) |
+| 2026-10-13 | [1.1.1](docs/RELEASE-1.1.1.md) | 按外贸报价和包装要求修正金额、季度区间与多行排版，增加常用快速回复。 | [`c7ec0a7`](https://github.com/fangfuhai/empty-space-translation/commit/c7ec0a7e4ecbad6290dbc698ce7eaf0cabb362e9) |
+| 2026-11-09 | [1.1.2](docs/RELEASE-1.1.2.md) | 区分“我会的”和“我会游泳”，并让开机启动的程序自动等待本地模型就绪。 | [`e1560bb`](https://github.com/fangfuhai/empty-space-translation/commit/e1560bbebe06ba33f798c05935ac00f901d1fcb0) |
+| 2026-12-06 | [1.1.3](docs/RELEASE-1.1.3.md) | 只复用人工确认过的短句。双退格可以标记错译，避免重复使用。 | [`c0faf0d`](https://github.com/fangfuhai/empty-space-translation/commit/c0faf0db2bf1f0e18d1a944012bb3f6dabb55c56) |
+| 2026-12-20 | [1.1.4](docs/RELEASE-1.1.4.md) | 改善 3D 打印长句和询价中的主客体判断。模型准备期间也能使用本地短句。 | [`67ce2e5`](https://github.com/fangfuhai/empty-space-translation/commit/67ce2e5e0fed7a416bdf3517af466dd858851e84) |
+
+日期按北京时间列出 Windows 包首次进入仓库的时间。前两版的[开发记录](docs/CHANGELOG.md)为 10 月 1 日，10 月 2 日同批上传。1.0.15 保留了原版 Windows 包，该次提交的源码对应 1.1.0 Preview。
+
+### 怎样验证改动
+
+1.1.4 的 112 项自动化测试全部通过。在同一台电脑、同一个本地模型上，一条含 3D 打印的长句在 1.1.3 中约 6.1 秒后校验失败，在 1.1.4 中约 3.8 秒返回译文。这个对照只反映一条样例。22 条日常样例均返回译文，其中 10 条直接在本地匹配，语义仍需逐条核对。
+
+[查看测试记录与限制](docs/RELEASE-1.1.4.md) · [查看硬件与模型选择](docs/ENVIRONMENT.md) · [查看历次代码变更](https://github.com/fangfuhai/empty-space-translation/commits/main/)
 
 ## 1.1.4 日常翻译与启动恢复
 
@@ -14,18 +37,7 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 - **日常回复**。区分“还有货”和“还有货吗？”，检查询价时谁在帮谁。部分库存、询价、产品信息和发货日期表达无需等待模型。
 - **启动和纠错**。模型准备期间仍可使用已确认短句、内置短语和整词命中的自定义词库。管理窗口支持搜索和撤销标错。开机启动仍指向旧版时，可在主窗口更新路径。
 
-## 1.1.3 优化了什么
-
-新增可选的本地短句记忆：候选需人工确认才会复用；原位翻译后 10 秒内快速按下并松开两次 Backspace，可移除对应记忆并保存本地错误样本。退格仍会正常删字。可在管理窗口修改、确认和清空记录。详见 [1.1.3 使用及纠错说明](docs/RELEASE-1.1.3.md)。
-
-## 1.1.2 已有优化
-
-- **修正意愿表达**：“我会的”整句直接译成 `I will.`，避免变成表示能力的 `I can do that.`。支持常见句末标点，自定义词库仍优先。
-- **区分意愿、能力与可能性**：“我会检查”使用 will，“我会游泳”使用 can，“我可能会”保留 might；长句按上下文翻译，保留否定、条件和不确定性，不统一替换“会”。
-- **完善开机自动准备**：启动时自动连接 Ollama；服务未启动则尝试后台启动，等待就绪后预热已有模型，解决还要手动点击“准备模型”的问题。
-- **失败可恢复**：启动等待有重试次数和时间上限，退出可取消；保留暂停状态，不自动下载缺失模型。首次尚未安装服务或模型时，仍需手动准备。
-
-延续金额/日期/季度区间保护、多行包装说明、常用快速回复、TXT 自定义词库和日志导出。法、土、泰、日、俄、西、韩仍属试用方向，仅交付剪贴板。详见 [1.1.2 发布说明](docs/RELEASE-1.1.2.md)、[功能说明](docs/FEATURES-1.1.md) 和 [词库模板](docs/glossary-example.txt)。
+自定义词库支持 TXT 导入。法、土、泰、日、俄、西、韩仍属试用方向，仅交付剪贴板。详见 [功能说明](docs/FEATURES-1.1.md) 和 [词库模板](docs/glossary-example.txt)。
 
 ## 下载
 
