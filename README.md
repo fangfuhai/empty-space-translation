@@ -6,13 +6,13 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 
 当前版本 **1.1.4**，构建标识 `ST-20261220-V114-Daily`。作者为方赋海（Linthon）。
 
-**[下载空格翻译 1.1.4 · Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)** · [项目历程](#项目历程) · [更新说明](docs/RELEASE-1.1.4.md) · [SHA-256 校验值](downloads/SHA256.txt)
+**[下载空格翻译 1.1.4 · Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)** · [项目历程](#项目历程) · [更新说明](docs/RELEASE-1.1.4.md) · [历史下载与版本对比](docs/CHANGELOG.md#历史版本下载)
 
 ## 项目历程
 
 做外贸时，我常常需要一边核对价格和交期，一边回复客户。每写完一句话就切到翻译窗口，再把译文粘回来，很容易打断思路。我想把这个过程缩短到两次空格，同时把最后的发送决定留给自己。
 
-这是我的第一个开源项目。我从日常沟通中整理需求，确定双空格触发、切窗保护和双退格纠错等交互方式，与 GPT 一起开发，再用真实场景试用。遇到有代表性的错译，就把它改写成可以反复测试的例子。例如，库存回复“还有货”被译成了问句，于是后来同时测试“还有货”和“还有货吗？”，也检查带否定和附加条件的长句。
+这是我的第一个开源项目。我负责从日常外贸沟通中整理需求、设计交互和试用验收，与 GPT 一起开发。一次试用中，我发现“还有货”被译成了问句。现在，回归测试会同时检查“还有货”和“还有货吗？”，还会检查带否定或附加条件的句子，防止短语词库改变长句的意思。
 
 | 首次上传 | 版本 | 这一版解决的问题 | 原始提交 |
 | --- | --- | --- | --- |
@@ -22,6 +22,8 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 | 2026-11-09 | [1.1.2](docs/RELEASE-1.1.2.md) | 区分“我会的”和“我会游泳”，并让开机启动的程序自动等待本地模型就绪。 | [`e1560bb`](https://github.com/fangfuhai/empty-space-translation/commit/e1560bbebe06ba33f798c05935ac00f901d1fcb0) |
 | 2026-12-06 | [1.1.3](docs/RELEASE-1.1.3.md) | 只复用人工确认过的短句。双退格可以标记错译，避免重复使用。 | [`c0faf0d`](https://github.com/fangfuhai/empty-space-translation/commit/c0faf0db2bf1f0e18d1a944012bb3f6dabb55c56) |
 | 2026-12-20 | [1.1.4](docs/RELEASE-1.1.4.md) | 改善 3D 打印长句和询价中的主客体判断。模型准备期间也能使用本地短句。 | [`67ce2e5`](https://github.com/fangfuhai/empty-space-translation/commit/67ce2e5e0fed7a416bdf3517af466dd858851e84) |
+
+[下载六个历史版本并比较源码变化](docs/CHANGELOG.md#历史版本下载)
 
 日期按北京时间列出 Windows 包首次进入仓库的时间。前两版的[开发记录](docs/CHANGELOG.md)为 10 月 1 日，10 月 2 日同批上传。1.0.15 保留了原版 Windows 包，该次提交的源码对应 1.1.0 Preview。
 
@@ -43,7 +45,7 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 
 - [推荐下载 1.1.4 Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)
 - [上一版 1.1.3 Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.3-win-x64.zip)
-- [下载包 SHA-256 校验值](downloads/SHA256.txt)
+- [全部六版下载、校验值和代码对比](docs/CHANGELOG.md#历史版本下载)
 
 完整解压后运行 `SpaceTranslate.exe`，保留全部配套文件。需要 .NET 8 Windows Desktop Runtime x64 和本地 Ollama 模型。
 
