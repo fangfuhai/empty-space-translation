@@ -45,7 +45,9 @@ internal static class Native
     internal static string FocusStamp()
     {
         var win = GetForegroundWindow(); var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
-        GetGUIThreadInfo(GetWindowThreadProcessId(win, out uint process), ref info);
+        if (win == 0) return "";
+        uint thread = GetWindowThreadProcessId(win, out uint process);
+        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.Focus == 0 || GetForegroundWindow() != win) return "";
         return $"{win}:{info.Focus}:{process}";
     }
     internal static bool OurForeground()

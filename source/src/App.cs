@@ -83,6 +83,7 @@ internal sealed class MainForm : Form
 {
     private readonly Settings cfg;
     private readonly OllamaClient client;
+    private readonly TranslationRouter router;
     private readonly NotifyIcon tray;
     private readonly Icon activeIcon, pausedIcon, windowIcon;
     private readonly StatusPopup popup = new();
@@ -113,7 +114,6 @@ internal sealed class MainForm : Form
         internal readonly long Revision;
         internal volatile bool CanReplace;
         internal string? CapturedRaw;
-        internal bool CaptureFull;
         internal string Language = "en";
         internal Work(int seconds, string focus, long revision)
         { Cancel = new(TimeSpan.FromSeconds(seconds)); Focus = focus; Revision = revision; CanReplace = true; }
@@ -132,8 +132,8 @@ internal sealed class MainForm : Form
             }
             catch { MessageBox.Show("自定义词库无法读取或格式无效，本次未启用。请重新导入；原文件保留。", "空格翻译"); }
         }
-        client = new(cfg); paused = File.Exists(pausePath);
-        Text = "空格翻译 " + cfg.BuildStamp; AutoScaleMode = AutoScaleMode.Dpi;
+        client = new(cfg); router = new(cfg, client); paused = File.Exists(pausePath);
+        Text = $"空格翻译 {typeof(Program).Assembly.GetName().Version?.ToString(3)} · {cfg.Model}"; AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10); BackColor = BrandTheme.Background; ForeColor = BrandTheme.Ink;
         ClientSize = new Size(620, 615); FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
@@ -196,12 +196,16 @@ internal sealed class MainForm : Form
         Controls.AddRange([importButton, exportButton]);
         var startup = new StartupRegistration(new WindowsStartupStore(), Application.ExecutablePath);
         var startupCheck = new CheckBox { Text = "登录 Windows 后自动启动（后台运行）", AutoSize = true, Location = new Point(35, 523) };
-        Controls.Add(startupCheck);
+        var updateStartup = new LinkLabel { Text = "改用当前版本", AutoSize = true, Location = new Point(474, 525), LinkColor = BrandTheme.DarkBlue, Visible = false };
+        Controls.AddRange([startupCheck, updateStartup]);
         try
         {
             startupCheck.Checked = startup.Enabled;
             if (startupCheck.Checked && !startup.UsesCurrentExecutable)
-                startupCheck.Text = "开机启动指向旧位置（取消后重新勾选以更新）";
+            {
+                startupCheck.Text = "登录 Windows 时仍会打开其他版本";
+                updateStartup.Visible = true;
+            }
         }
         catch (Exception e)
         {
@@ -209,6 +213,21 @@ internal sealed class MainForm : Form
             Program.Log(cfg, $"ERROR stage=startup_read type={e.GetType().Name}");
         }
         bool changingStartup = false;
+        updateStartup.LinkClicked += (_, _) =>
+        {
+            try
+            {
+                startup.SetEnabled(true);
+                startupCheck.Text = "登录 Windows 后自动启动（后台运行）";
+                updateStartup.Visible = false;
+                Notice("开机启动已更新，下次登录将打开当前版本。");
+            }
+            catch (Exception e)
+            {
+                Program.Log(cfg, $"ERROR stage=startup_write type={e.GetType().Name}");
+                Notice("启动路径更新失败，请检查当前用户的注册表权限。");
+            }
+        };
         startupCheck.CheckedChanged += (_, _) =>
         {
             if (changingStartup) return;
@@ -216,6 +235,7 @@ internal sealed class MainForm : Form
             try
             {
                 startup.SetEnabled(requested);
+                updateStartup.Visible = false;
                 startupCheck.Text = "登录 Windows 后自动启动（后台运行）";
                 Notice(requested ? "开机启动已开启。登录 Windows 后在后台运行。" : "开机启动已关闭。");
             }
@@ -239,9 +259,15 @@ internal sealed class MainForm : Form
             catch { cfg.EnableMemory = previous; changingMemory = true; memoryCheck.Checked = previous; changingMemory = false; Notice("记忆开关保存失败，下次启动仍使用旧设置。"); }
         };
         var memoryLink = new LinkLabel { Text = "管理短句 / 查看纠错记录", AutoSize = true, Location = new Point(35, 584) };
-        memoryLink.LinkClicked += (_, _) => { if (memory != null) { correction.Reset(); MemoryUi.Open(this, memory); } };
+        void ManageMemory()
+        {
+            if (memory == null) { Notice("记忆文件无法读取，原文件已保留。"); return; }
+            correction.Reset(); lastTranslation = null;
+            MemoryUi.Open(this, memory, TranslationMemory.Context(cfg));
+        }
+        memoryLink.LinkClicked += (_, _) => ManageMemory();
         Controls.Add(memoryLink);
-        menu.Items.Add("管理本地短句与错误记录…", null, (_, _) => { if (memory != null) { correction.Reset(); MemoryUi.Open(this, memory); } });
+        menu.Items.Add("管理本地短句与错误记录…", null, (_, _) => ManageMemory());
         menu.Items.Add("标记上次译文错误", null, (_, _) => { if (lastTranslation is { } item) RejectTranslation(item); else Notice("没有可关联的译文，请先开启记忆功能并完成翻译。"); });
         popup.ConfigureLanguage(cfg.TargetLanguage, SelectLanguage);
         menu.Items.Add(languageMenu);
@@ -322,8 +348,9 @@ internal sealed class MainForm : Form
     }
     private void CorrectionInput(int key, bool down, bool modifiers)
     {
+        if (!correction.Armed) return;
         long rev = Interlocked.Read(ref revision), now = Environment.TickCount64;
-        string focus = Native.FocusStamp(); bool composing = key == 8 && Native.Composing();
+        string focus = key == 8 ? Native.FocusStamp() : ""; bool composing = key == 8 && Native.Composing();
         Post(() =>
         {
             if (!cfg.EnableMemory || paused || exiting || key == 0) { correction.Reset(); return; }
@@ -340,7 +367,7 @@ internal sealed class MainForm : Form
     private void RememberDelivery(string source, string target, string language, string context, bool inPlace, string focus, long deliveryRevision)
     {
         correction.Reset();
-        if (!cfg.EnableMemory || memory == null) return;
+        if (!cfg.EnableMemory || memory == null || context.Length == 0) return;
         var item = new MemoryItem(source.Trim(), target, language, context, false, DateTimeOffset.Now);
         lastTranslation = item;
         if (inPlace) correction.Arm(item, focus, deliveryRevision, Environment.TickCount64);
@@ -361,18 +388,21 @@ internal sealed class MainForm : Form
     { popupUntil = Environment.TickCount64 + 3200; popup.Message(text); }
     private void RefreshState()
     {
-        if (hooks != null) { hooks.Enabled = ready && !paused; hooks.RequestReset(); }
+        if (hooks != null && hooks.Enabled != (!paused && !exiting))
+        {
+            hooks.Enabled = !paused && !exiting;
+            hooks.RequestReset();
+        }
         toggle.Text = paused ? "恢复翻译" : "暂停翻译"; trayToggle.Text = toggle.Text;
         tray.Icon = ready && !paused ? activeIcon : pausedIcon;
-        tray.Text = ready ? (paused ? "空格翻译 · 已暂停" : "空格翻译 · 双空格翻译") : "空格翻译 · 尚未就绪";
+        tray.Text = paused ? "空格翻译 · 已暂停" : ready ? "空格翻译 · 双空格翻译" : "空格翻译 · 仅本地短句可用";
         if (ready) State(paused ? "已暂停" : "准备好了", paused ? $"剪辑或游戏时不会触发翻译。按 {cfg.ToggleHotkey} 恢复。" : "完成输入后按两次空格。翻译中继续输入或切窗，将改为剪贴板交付。");
-        toggle.Enabled = ready;
+        toggle.Enabled = trayToggle.Enabled = hooks != null;
     }
     private void Toggle()
     {
-        if (!ready) { Notice("请先在主窗口准备翻译模型。"); return; }
+        if (hooks == null) { Notice("快捷键尚未就绪，请查看主窗口。"); return; }
         paused = !paused; correction.Reset(); try { activeToken?.Cancel(); } catch (ObjectDisposedException) { }
-        if (hooks != null) hooks.RequestReset();
         Program.Log(cfg, $"TOGGLE paused={paused}");
         try { if (paused) File.WriteAllText(pausePath, "1"); else File.Delete(pausePath); }
         catch { Notice("状态已切换，但未能保存到下次启动。"); }
@@ -388,11 +418,12 @@ internal sealed class MainForm : Form
     private async Task PrepareAsync(bool allowDownload = true)
     {
         if (prepareToken != null || exiting) return;
+        if (work != null) { Notice("请等待本次翻译结束后再检查模型。"); return; }
         using var prep = new CancellationTokenSource(TimeSpan.FromMinutes(allowDownload ? 20 : 3)); prepareToken = prep;
-        prepare.Enabled = false; toggle.Enabled = false; ready = false; RefreshState();
+        prepare.Enabled = false; ready = false; RefreshState();
         try
         {
-            State("正在连接 Ollama", "正在自动连接、启动本地服务并预热已有模型，请稍候。");
+            State("正在连接 Ollama", "正在连接本地服务。模型准备期间可使用内置短语、整词词库和已确认的短句。");
             bool present = await ServiceReadiness.WaitAsync(client.HasModelAsync, () =>
             {
                 string? path = FindOllama();
@@ -402,18 +433,18 @@ internal sealed class MainForm : Form
             if (!present)
             {
                 if (!allowDownload) throw new IOException("当前配置的模型尚未安装；请打开主窗口点击“准备模型”。自动启动不会下载模型。");
-                    State("正在准备翻译模型", "下载进度会显示在这里；中断后可重新准备。不会下载其他大型模型。");
-                    await client.PullAsync((message, value) => Post(() =>
-                    {
-                        detail.Text = message;
-                        progress.Style = value.HasValue ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
-                        if (value.HasValue) progress.Value = (int)(100 * value.Value);
-                    }), prep.Token);
+                State("正在准备翻译模型", "下载进度会显示在这里；中断后可重新准备。不会下载其他大型模型。");
+                await client.PullAsync((message, value) => Post(() =>
+                {
+                    detail.Text = message;
+                    progress.Style = value.HasValue ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+                    if (value.HasValue) progress.Value = (int)(100 * value.Value);
+                }), prep.Token);
             }
-            State("正在预热模型", "首次加载可能需要 1–2 分钟。日常翻译会显示 30 秒倒计时。");
+            State("正在预热模型", $"首次加载可能需要 1–2 分钟。日常翻译会显示 {cfg.TimeoutSeconds} 秒倒计时。");
             progress.Style = ProgressBarStyle.Marquee;
             using (var warm = CancellationTokenSource.CreateLinkedTokenSource(prep.Token))
-            { warm.CancelAfter(TimeSpan.FromMinutes(2)); await client.TranslateAsync("你好，请问需要多少件？", true, warm.Token); }
+            { warm.CancelAfter(TimeSpan.FromMinutes(2)); await client.WarmUpAsync(warm.Token); }
             if (exiting) return;
             ready = true; progress.Style = ProgressBarStyle.Continuous; progress.Value = 100;
             prepare.Text = "重新检查模型"; RefreshState(); Notice(paused ? "模型已就绪，翻译仍处于暂停状态。" : "空格翻译已就绪\n可以隐藏到后台使用了");
@@ -423,7 +454,7 @@ internal sealed class MainForm : Form
         catch (Exception e)
         {
             Program.Log(cfg, $"ERROR stage=model_prepare type={e.GetType().Name}");
-            if (!exiting) { State("暂时没有准备好", Friendly(e)); Notice("模型准备失败，请打开主窗口查看原因并重试。"); }
+            if (!exiting) { State("模型未就绪 · 本地短句仍可用", Friendly(e)); Notice("模型准备失败，本地短句仍可用。\n请打开主窗口查看详情。"); }
         }
         finally
         { prepareToken = null; if (!exiting) { prepare.Enabled = true; progress.Style = ProgressBarStyle.Continuous; RefreshState(); } }
@@ -467,31 +498,37 @@ internal sealed class MainForm : Form
     {
         string targetLanguage = spaces ? cfg.TargetLanguage : english ? "en" : "zh";
         bool ourWindow = Native.OurForeground();
-        if (!ready || paused || starting || work != null || (spaces && ourWindow)) { Program.Log(cfg, "PRE early_return ready="+ready+" paused="+paused+" starting="+starting+" work="+(work!=null)+" ourFG="+ourWindow+" spaces="+spaces+" english="+english); return; }
+        if (hooks == null || exiting || paused || ourWindow) return;
+        if (focus.Length == 0) { Notice("暂时无法确认输入框，请重新点入输入框后再试。"); return; }
+        if (starting || work != null)
+        {
+            Program.Log(cfg, "PRE busy");
+            Notice("上一条翻译还在处理。\n本次未读取，请完成后再试。");
+            return;
+        }
         if (spaces && Native.Composing()) { Program.Log(cfg, "PRE composing_skip spaces="+spaces); return; }
         starting = true;
+        long captureRev;
         try
         {
             for (int i = 0; Native.ModifiersDown() && i < 60; i++) await Task.Delay(15);
-            long nowRev = Interlocked.Read(ref revision);
+            captureRev = Interlocked.Read(ref revision);
             string nowFocus = Native.FocusStamp();
-            if (Native.ModifiersDown() || (!ourWindow && nowFocus != focus) || (spaces && nowRev != atTrigger) || paused || exiting)
+            if (Native.ModifiersDown() || nowFocus != focus || (spaces && captureRev != atTrigger) || paused || exiting)
             {
-                Program.Log(cfg, "PRE modifiers_or_focus_changed after wait ourFG="+ourWindow+" english="+english+" spaces="+spaces+" atTrigger="+atTrigger+" revNow="+nowRev+" focusSame="+(nowFocus==focus));
+                Program.Log(cfg, "PRE modifiers_or_focus_changed after wait ourFG="+ourWindow+" english="+english+" spaces="+spaces+" atTrigger="+atTrigger+" revNow="+captureRev+" focusSame="+(nowFocus==focus));
                 return;
             }
-            if (!spaces && nowFocus != focus) { focus = nowFocus; }
         }
         finally { starting = false; }
         if (work != null) { Program.Log(cfg, "PRE work_already_exists english="+english); return; }
         correction.Reset(); lastTranslation = null;
-        string memoryContext = TranslationMemory.Context(cfg);
-        using var job = new Work(cfg.TimeoutSeconds, focus, Interlocked.Read(ref revision));
+        string memoryContext = "";
+        using var job = new Work(cfg.TimeoutSeconds, focus, captureRev);
         job.Language = targetLanguage;
         // New languages have not passed native-speaker acceptance. Preserve the
         // original input while users evaluate these experimental translations.
         if (targetLanguage is not ("en" or "zh")) job.CanReplace = false;
-        long captureRev = Interlocked.Read(ref revision);
         work = job; activeToken = job.Cancel; popupUntil = 0;
         bool full = spaces, selectedByUs = false, pasted = false;
         string? raw = null; bool capturedOk = false;
@@ -514,6 +551,7 @@ internal sealed class MainForm : Form
             {
                 try
                 {
+                    if (!SafeStrict(job)) return;
                     if (spaces)
                     {
                         Native.Send(0x41, 0x11); full = true; selectedByUs = true;
@@ -537,7 +575,6 @@ internal sealed class MainForm : Form
                     if (selectedByUs && SafeStrict(job)) { Native.Send(0x27); selectedByUs = false; }
                 }
                 catch (OperationCanceledException) { Program.Log(cfg, "CAPTURE activity_cancel"); return; }
-                catch { throw; }
             }
             if (string.IsNullOrWhiteSpace(raw)) { Program.Log(cfg, "CAPTURE empty_raw"); Notice("没有复制到可翻译的文字。"); return; }
             int cjk = 0; int sampleMax = Math.Min(raw.Length, 120);
@@ -545,8 +582,6 @@ internal sealed class MainForm : Form
             double cjkRatio = sampleMax == 0 ? 0 : (double)cjk / sampleMax;
             capturedOk = true;
             job.CapturedRaw = raw;
-            job.CaptureFull = full;
-            long postCaptureRev = Interlocked.Read(ref revision);
             if (!SafeStrict(job))
             {
                 job.CanReplace = false;
@@ -556,14 +591,28 @@ internal sealed class MainForm : Form
             {
                 Program.Log(cfg, $"CAPTURE ok chars={raw.Length} full={full} selByUs={selectedByUs} cjkSample={cjk}/{sampleMax} ratio={cjkRatio:F2}");
             }
-            Program.Log(cfg, "MODEL begin_request");
+            if (cfg.EnableMemory && memory != null) memoryContext = TranslationMemory.Context(cfg);
+            Program.Log(cfg, "MODEL begin_translation");
             stage = "model";
             Program.Log(cfg, $"TARGET code={targetLanguage} terms={cfg.Terms.Entries.Count}");
-            bool hasCustomTerm = cfg.Terms.Entries.Any(t => t.Language == targetLanguage && raw.Contains(t.Source, StringComparison.Ordinal));
-            output = cfg.EnableMemory && !hasCustomTerm ? memory?.Find(raw.Trim(), targetLanguage, memoryContext) : null;
-            output ??= await client.TranslateAsync(raw.Trim(), targetLanguage, job.Cancel.Token);
+            bool reconnected = false;
+            async Task<bool> Recheck(CancellationToken ct)
+            {
+                if (prepareToken != null) return false;
+                using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probe.CancelAfter(TimeSpan.FromSeconds(2));
+                try { return reconnected = await client.HasModelAsync(probe.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                { throw new IOException("重新连接 Ollama 超时，原文已保留。"); }
+            }
+            output = await router.TranslateAsync(raw.Trim(), targetLanguage, memory, memoryContext, ready, job.Cancel.Token, Recheck);
             Program.Log(cfg, $"MODEL end_request out_chars={output.Length}");
-            if (!SafeLoose(job)) { Program.Log(cfg, "MODEL cancelled_by_pause_or_exit"); return; }
+            if (!SafeLoose(job)) throw new OperationCanceledException(job.Cancel.Token);
+            if (reconnected)
+            {
+                ready = true; progress.Value = 100; prepare.Text = "重新检查模型"; RefreshState();
+                Program.Log(cfg, "MODEL reconnected");
+            }
             if (job.CanReplace)
             {
                 if (Native.FocusStamp() != focus || Interlocked.Read(ref revision) != captureRev)
@@ -579,6 +628,7 @@ internal sealed class MainForm : Form
                 using var tx = new ClipboardTransaction(new WindowsClipboard());
                 try
                 {
+                    if (!SafeStrict(job)) throw new OperationCanceledException();
                     if (full) { Native.Send(0x41, 0x11); selectedByUs = true; }
                     string? check = await tx.CopyAsync(() => Native.Send(0x43, 0x11), () => SafeStrict(job), job.Cancel.Token);
                     if (!SafeStrict(job)) { Program.Log(cfg, "REPLACE strict_fail_before_put"); job.CanReplace = false; }
@@ -603,7 +653,8 @@ internal sealed class MainForm : Form
                     }
                 }
             }
-            if (!job.CanReplace && !pasted && SafeLoose(job))
+            if (!pasted && !SafeLoose(job)) throw new OperationCanceledException(job.Cancel.Token);
+            if (!job.CanReplace && !pasted)
             {
                 stage = "deliver";
                 if (DeliverTranslation(output)) RememberDelivery(raw, output, targetLanguage, memoryContext, false, focus, captureRev);
@@ -618,7 +669,17 @@ internal sealed class MainForm : Form
         catch (Exception e)
         {
             Program.Log(cfg, $"ERROR stage={stage} type={e.GetType().Name}");
-            if (!pasted && output != null && SafeLoose(job))
+            if (stage == "model" && e is HttpRequestException && !exiting)
+            {
+                ready = false; progress.Value = 0;
+                State("连接异常 · 本地短句仍可用", "下次需要模型时会重新检查 Ollama。也可以点击“重新检查模型”。");
+                RefreshState();
+            }
+            if (e is ModelNotReadyException)
+            {
+                Notice(prepareToken != null ? "这句话需要模型，模型仍在准备中。\n原文已保留，请稍后重试。" : e.Message);
+            }
+            else if (!pasted && output != null && SafeLoose(job))
             { if (DeliverTranslation(output) && raw != null) RememberDelivery(raw, output, targetLanguage, memoryContext, false, focus, captureRev); }
             else Notice(pasted ? "文字已替换，但剪贴板恢复失败。" : Friendly(e));
         }
@@ -639,7 +700,9 @@ internal sealed class MainForm : Form
     }
     private void Tick()
     {
-        correction.Check(Native.FocusStamp(), Environment.TickCount64);
+        if (correction.Armed) correction.Check(Native.FocusStamp(), Environment.TickCount64);
+        if (popupUntil != 0 && Environment.TickCount64 >= popupUntil && !popup.ChoosingLanguage)
+        { popup.Hide(); popupUntil = 0; }
         if (work != null)
         {
             bool strict = SafeStrict(work);
@@ -654,13 +717,12 @@ internal sealed class MainForm : Form
                     work.CanReplace = false;
                 }
             }
-            popup.Message(work.CapturedRaw == null
+            if (popupUntil == 0) popup.Message(work.CapturedRaw == null
                 ? $"正在读取 · 剩余 {Math.Max(0, cfg.TimeoutSeconds - (int)work.Clock.Elapsed.TotalSeconds)} 秒\n继续输入或按 Esc 即可取消"
                 : work.CanReplace
                     ? $"译成{Languages.Names[work.Language]} · 剩余 {Math.Max(0, cfg.TimeoutSeconds - (int)work.Clock.Elapsed.TotalSeconds)} 秒\n继续输入或切换窗口将改为仅放入剪贴板"
                     : $"译成{Languages.Names[work.Language]} · 剩余 {Math.Max(0, cfg.TimeoutSeconds - (int)work.Clock.Elapsed.TotalSeconds)} 秒\n翻译完成后按 Ctrl+V 粘贴");
         }
-        else if (popupUntil != 0 && Environment.TickCount64 >= popupUntil && !popup.ChoosingLanguage) { popup.Hide(); popupUntil = 0; }
     }
     private static string Friendly(Exception e) => e switch
     {

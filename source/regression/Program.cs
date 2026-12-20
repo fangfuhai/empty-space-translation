@@ -9,6 +9,7 @@ if (args is ["live-languages"]) { await LiveLanguages(); return; }
 if (args is ["live-october"]) { await OctoberFeedback.Run(); return; }
 if (args is ["live-october", var selectedOctober]) { await OctoberFeedback.Run(selectedOctober); return; }
 if (args is ["live-november"]) { await OctoberFeedback.Run("november"); return; }
+if (args is ["live-daily"]) { await DailyFeedback.Run(); return; }
 int passed = 0, failed = 0;
 async Task Check(string name, Func<Task> action)
 {
@@ -30,6 +31,227 @@ async Task RejectAsync(Func<Task> action)
     try { await action(); } catch (InvalidDataException) { return; }
     throw new Exception("Expected InvalidDataException");
 }
+await Check("daily exact replies keep availability questions, speaker roles and completed actions distinct", async () =>
+{
+    using var client = new OllamaClient(new Settings(),new MockHandler(_ => throw new Exception("Unexpected HTTP call")));
+    foreach (var (source, target) in new[] {
+        ("还有货", "Inventory is sufficient."), ("还有货。", "Inventory is sufficient."), ("还有货？", "Is it still in stock?"),
+        ("还有货吗", "Is it still in stock?"), ("还有货吗?", "Is it still in stock?"),
+        ("我帮你问问当前价格", "Let me check what the current price is for you."),
+        ("请你帮我问问当前价格", "Please check the current price for me."),
+        ("发送了这款产品", "I've sent the information about this product."),
+        ("这是表格，你可以再核对一下", "Here's the table. You can double-check it."),
+        ("27年一月出售", "Available for purchase in January ’27."),
+        ("2028年12月出售。", "Available for purchase in December 2028.") })
+        Equal(target,await client.TranslateAsync(source,"en",CancellationToken.None,allowModel:false));
+    Equal("这是表格，你能帮我再核对一下吗？",await client.TranslateAsync("This is a table, can you double-check it for me?","zh",CancellationToken.None,allowModel:false));
+});
+await Check("negated, longer, other-language and non-matching messages never use a nearby local reply", async () =>
+{
+    using var client = new OllamaClient(new Settings(),new MockHandler(_ => throw new Exception("Unavailable model contacted")));
+    foreach (var source in new[] { "我还没发送这款产品", "没有货", "还有货，但是明天不发货", "我帮你问问当前价格？", "27年一月不出售", "27年一月出售吗？", "请发送这款产品", "还有货……" })
+    {
+        try { await client.TranslateAsync(source,"en",CancellationToken.None,false); throw new Exception("Wrong local reply"); }
+        catch (ModelNotReadyException) { }
+    }
+    try { await client.TranslateAsync("还有货","fr",CancellationToken.None,false); throw new Exception("Wrong language"); }
+    catch (ModelNotReadyException) { }
+});
+await Check("3D remains a single fact in prose, never a loose digit or a substring of a SKU", () => Sync(() =>
+{
+    var text = new ProtectedText("这件3d打印产品需要100元。",true);
+    Equal(2,text.ProtectedCount);
+    string dimension = text.ProtectedMap.Single(p => p.Value == "3D").Key;
+    string price = text.ProtectedMap.Single(p => p.Value == "CNY 100").Key;
+    Equal("This 3D-printed product costs CNY 100.",text.Restore($"This {dimension}-printed product costs {price}."));
+    Reject(() => text.Restore($"This {dimension} 3D product costs {price}."));
+    Reject(() => text.Restore($"This product costs {price}."));
+    foreach (string code in new[] { "A3d", "13d", "3dB", "AB-3d-123", "0.3d", "3d-XY", "3d后发货" })
+    {
+        var p = new ProtectedText(code,true);
+        Equal(code,p.Restore(p.Masked)); Equal(false,p.ProtectedMap.Values.Contains("3D"));
+    }
+}));
+await Check("year-month preserves two-digit precision and distinguishes full dates and counts", () => Sync(() =>
+{
+    foreach (var (source, expected) in new[] { ("27年一月", "January ’27"), ("二七年一月", "January ’27"),
+        ("二〇二七年十二月份", "December 2027"), ("2027年1月", "January 2027"), ("27年1月2日","January 2 ’27"),
+        ("28年2月29日","February 29 ’28"), ("2027年1月2日","2027-01-02") })
+    {
+        var p = new ProtectedText(source,true);
+        Equal(expected,p.Restore(p.Masked));
+        var reverse = new ProtectedText(source,false); Equal(source,reverse.Restore(reverse.Masked));
+    }
+    var month = new ProtectedText("27年1月",true);
+    Equal("Available in January ’27.",month.Restore("Available on " + month.Masked + "."));
+    Equal("It depends on January ’27.",month.Restore("It depends on " + month.Masked + "."));
+    foreach (var source in new[] { "27年1月10个订单", "27年1月10套", "27年1月10美元", "27年1月10rmb", "27年1月10日元" })
+    {
+        var count = new ProtectedText(source, true);
+        Equal(2,count.ProtectedCount); Equal("January ’27",count.ProtectedMap.Values.First());
+        Equal(false,count.ProtectedMap.Keys.Any(k=>k.Contains("DATE")));
+    }
+    Reject(() => month.Restore("Available in January 2027."));
+    foreach (var s in new[] { "27年2月29日","2027年13月","27年0月" }) Reject(() => new ProtectedText(s,true));
+}));
+await Check("price difference wording only changes an explicit difference, never a total", () => Sync(() =>
+{
+    var price = new ProtectedText("高20rmb",true);
+    Equal("It costs more. The price is higher by RMB 20.",price.Restore("It costs more. The price is higher " + price.Masked[1..] + "."));
+    var total = new ProtectedText("价格20rmb",true);
+    Equal("The higher RMB 20 price.",total.Restore("The higher " + total.ProtectedMap.Keys.Single() + " price."));
+}));
+await Check("mismatched roles retry with the original source and persistent mistakes are withheld", async () =>
+{
+    foreach(var (source,bad,good) in new[]{
+        ("我来帮你确认运费","Please confirm the shipping cost for me.","Let me check the shipping cost for you."),
+        ("麻烦你帮我问问运费","I'll check the shipping cost for you.","Please check the shipping cost for me."),
+        ("这款玩具还有货","Is this toy in stock?","This toy is still in stock.") })
+    {
+        int requests=0;
+        using var client=new OllamaClient(new Settings(),new MockHandler(async request=>
+        {
+            using var json=JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var messages=json.RootElement.GetProperty("messages");
+            Equal(2,messages.GetArrayLength()); Equal(source,messages[1].GetProperty("content").GetString());
+            return Reply(++requests==2 ? good : bad);
+        }));
+        Equal(good,await client.TranslateAsync(source,true,CancellationToken.None));
+        await RejectAsync(()=>client.TranslateAsync(source,true,CancellationToken.None));
+        Equal(4,requests);
+    }
+    using var multi=new OllamaClient(new Settings(),new MockHandler(_=>Task.FromResult(Reply("Please wait, I'll check for you."))));
+    Equal("Please wait, I'll check for you.",await multi.TranslateAsync("我帮你查一下，请稍等。",true,CancellationToken.None));
+});
+await Check("ambiguous JSON responses cannot silently select a wrong translation", async () =>
+{
+    foreach (string content in new[] { """{"translation":"Yes","translation":"No"}""", """{"text":"Yes","translation":"No"}""", """{"translation":"Hello","error":"missing"}""" })
+    {
+        using var client=new OllamaClient(new Settings(),new MockHandler(_=>Task.FromResult(Reply(content))));
+        await RejectAsync(()=>client.TranslateAsync("你好",true,CancellationToken.None));
+    }
+});
+await Check("model preload really contacts Ollama and rejects failed or incomplete acknowledgements", async () =>
+{
+    int calls = 0;
+    using var client = new OllamaClient(new Settings(),new MockHandler(async request =>
+    {
+        calls++;
+        using var data = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+        var root = data.RootElement;
+        Equal("/api/chat",request.RequestUri!.AbsolutePath);
+        Equal(0,root.GetProperty("messages").GetArrayLength());
+        Equal(8192,root.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(calls switch
+        {
+            1 => """{"done":false}""", 2 => """{"done":true,"error":"failed"}""",
+            3 => """{"done":true,"done_reason":"unload"}""", _ => """{"done":true,"done_reason":"load"}"""
+        }) };
+    }));
+    for (int i=0;i<3;i++) await RejectAsync(()=>client.WarmUpAsync(CancellationToken.None));
+    await client.WarmUpAsync(CancellationToken.None);
+    Equal(4,calls);
+});
+await Check("failed startup recovers on demand without polling for local matches or translating after cancellation", async () =>
+{
+    int probes=0, calls=0;
+    var settings = new Settings();
+    using var client = new OllamaClient(settings,new MockHandler(_ => { calls++; return Task.FromResult(Reply("I'll check it.")); }));
+    var router = new TranslationRouter(settings,client);
+    Task<bool> Probe(CancellationToken ct) => Task.FromResult(++probes == 2);
+    Task<string> Run(string source) => router.TranslateAsync(source,"en",null,"",false,CancellationToken.None,Probe);
+    Equal("No problem.",await Run("没问题")); Equal(0,probes);
+    try { await Run("我去看一下"); throw new Exception("Model missing"); }
+    catch (ModelNotReadyException) { }
+    Equal(0,calls); Equal(1,probes);
+    Equal("I'll check it.",await Run("我去看一下")); Equal(2,probes); Equal(1,calls);
+    using var cancel=new CancellationTokenSource();
+    try
+    {
+        await router.TranslateAsync("我去看一下","en",null,"",false,cancel.Token,_=>{cancel.Cancel();return Task.FromResult(true);});
+        throw new Exception("Cancellation ignored");
+    }
+    catch (OperationCanceledException) { }
+    Equal(1,calls);
+});
+await Check("confirmed memory survives compatible upgrades and a repeated bad translation is withheld", async () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(),"SpaceTranslate-router-"+Guid.NewGuid());
+    var path = Path.Combine(dir,"translation-memory.json");
+    try
+    {
+        var settings = new Settings { EnableMemory = true };
+        int calls = 0;
+        using var client = new OllamaClient(settings,new MockHandler(_ => { calls++; return Task.FromResult(Reply("Ask me.")); }));
+        var router = new TranslationRouter(settings,client);
+        string key = TranslationMemory.Context(settings);
+        string oldKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { BuildStamp = "ST-20261206-V113-Memory", settings.Model, settings.EnglishPrompt, settings.ChinesePrompt, Terms = settings.Terms.Entries })));
+        var item = new MemoryItem("询问一下吧","Ask me.","en",oldKey,false,DateTimeOffset.Now);
+        var memory = new TranslationMemory(path);
+        memory.Confirm(item,"Let me ask.");
+        memory = new TranslationMemory(path);
+        Task<string> Translate(bool ready = false) => router.TranslateAsync(item.Source,"en",memory,key,ready,CancellationToken.None);
+        Equal("Let me ask.",await Translate()); Equal(0,calls);
+        memory.Reject(item with {Target="Let me ask."});
+        Equal("Ask me.",await Translate(true));
+        memory.Reject(item);
+        await RejectAsync(()=>Translate(true)); Equal(2,calls);
+        memory.UndoRejection(item);
+        Equal("Ask me.",await Translate(true));
+        memory.Confirm(item,"Let me check.");
+        memory.Reject(item); // An old report must not evict a newer correction.
+        Equal("Let me check.",await Translate());
+        settings.EnableMemory=false;
+        Equal("Ask me.",await Translate(true)); Equal(4,calls);
+    }
+    finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+});
+await Check("offline lookup respects glossary priority, cancellation and rejection of a built-in phrase", async () =>
+{
+    var dir = Path.Combine(Path.GetTempPath(),"SpaceTranslate-offline-"+Guid.NewGuid());
+    try
+    {
+        var settings = new Settings {EnableMemory=true};
+        using var client = new OllamaClient(settings,new MockHandler(_ => throw new Exception("Unexpected HTTP call")));
+        var router = new TranslationRouter(settings,client);
+        var memory = new TranslationMemory(Path.Combine(dir,"memory.json"));
+        var item = new MemoryItem("还有货","Inventory is sufficient.","en",TranslationMemory.Context(settings),false,DateTimeOffset.Now);
+        memory.Reject(item);
+        await RejectAsync(()=>router.TranslateAsync(item.Source,"en",memory,item.Context,false,CancellationToken.None));
+        memory.Confirm(item,"Still in stock.");
+        Equal("Still in stock.",await router.TranslateAsync(item.Source,"en",memory,item.Context,false,CancellationToken.None));
+        try { await router.TranslateAsync(item.Source,"en",memory,item.Context,false,new CancellationToken(true)); throw new Exception("Cancellation ignored"); }
+        catch (OperationCanceledException) { }
+        settings.Terms = Terminology.Parse("en\t还有货\tIn stock.");
+        item = item with { Context=TranslationMemory.Context(settings) };
+        memory.Confirm(item,"Still in stock.");
+        Equal("In stock.",await router.TranslateAsync(item.Source,"en",memory,item.Context,false,CancellationToken.None));
+    }
+    finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+});
+await Check("a full memory evicts candidates before confirmed replies", () => Sync(() =>
+{
+    var dir=Path.Combine(Path.GetTempPath(),"SpaceTranslate-full-"+Guid.NewGuid());
+    try
+    {
+        Directory.CreateDirectory(dir);
+        var path=Path.Combine(dir,"memory.json");
+        string key=TranslationMemory.Context(new Settings());
+        var items=Enumerable.Range(0,1000).Select(i=>new MemoryItem("词"+(char)(0x4e00+i),"Text","en",key,i!=2,DateTimeOffset.Now)).ToList();
+        File.WriteAllText(path,JsonSerializer.Serialize(new MemoryState(items,[])));
+        var memory=new TranslationMemory(path);
+        var next=new MemoryItem("新词","Word","en",key,false,DateTimeOffset.Now);
+        memory.Observe(next);
+        Equal(1000,memory.Phrases.Count);
+        Equal("Text",memory.Find(items[0].Source,"en",key));
+        Equal(false,memory.Phrases.Contains(items[2]));
+        memory.Confirm(next,"New word");
+        memory.Observe(next with { Source="另一个词" });
+        Equal(1000,new TranslationMemory(path).Phrases.Count(p=>p.Confirmed));
+    }
+    finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+}));
 await Check("memory candidates never become trusted by repetition, confirmation persists", () => Sync(() =>
 {
     string dir = Path.Combine(Path.GetTempPath(), "SpaceTranslate-memory-" + Guid.NewGuid());
@@ -362,18 +584,33 @@ await Check("ISO leap date is one intact fact in both directions", () => Sync(()
         Equal(code, p.Restore(p.Masked));
     }
 }));
+await Check("exact shipping instruction uses a validated local date, never extending to changed conditions", async () =>
+{
+    using var client = new OllamaClient(new Settings(),new MockHandler(_ => throw new Exception("Unexpected model request")));
+    foreach (string date in new[] { "2028-02-29", "2030-11-15" })
+        Equal($"请在{date}发货，不要提前发货。",await client.TranslateAsync($"Please ship on {date}, do not ship early.","zh",CancellationToken.None,false));
+    await RejectAsync(()=>client.TranslateAsync("Please ship on 2027-02-29, do not ship early.","zh",CancellationToken.None,false));
+    foreach (string source in new[] { "Please ship on 2028-02-29, do ship early.", "Please ship on 2028-02-29, do not ship early. Check with me first.", "Please ship by 2028-02-29, do not ship early." })
+    {
+        try { await client.TranslateAsync(source,"zh",CancellationToken.None,false); throw new Exception("Wrong local instruction"); }
+        catch(ModelNotReadyException) { }
+    }
+});
 await Check("Chinese request hides date values and restores date with the shipping refusal", async () =>
 {
+    int calls = 0;
     using var client = new OllamaClient(new Settings(), new MockHandler(async request =>
     {
+        calls++;
         string body = await request.Content!.ReadAsStringAsync();
         Equal(false, body.Contains("2028-02-29"));
         using var json = JsonDocument.Parse(body);
         string user = json.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
-        Equal("Please ship on [ZXQDATE0Z], do not ship early.", user);
-        return Reply("{\"translation\":\"请在[ZXQDATE0Z]发货，不要提前发货。\"}");
+        Equal("Please ship on [ZXQDATE0Z], do not ship early. Confirm first.", user);
+        return Reply("{\"translation\":\"请在[ZXQDATE0Z]发货，不要提前发货。请先确认。\"}");
     }));
-    Equal("请在2028-02-29发货，不要提前发货。", await client.TranslateAsync("Please ship on 2028-02-29, do not ship early.", false, CancellationToken.None));
+    Equal("请在2028-02-29发货，不要提前发货。请先确认。", await client.TranslateAsync("Please ship on 2028-02-29, do not ship early. Confirm first.", false, CancellationToken.None));
+    Equal(1,calls);
 });
 await Check("Chinese numeral dates and omitted day suffix are exact local translations", async () =>
 {

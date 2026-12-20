@@ -105,9 +105,28 @@ await Test("copy cancellation keeps the original clipboard", async () => {
  Equal("old",cb.Text);
 });
 await Test("changed focus cancels copy before consumption", async () => {
- var cb=new FakeClipboard("old",[]); using(var tx=new ClipboardTransaction(cb))
- await ThrowsAsync<OperationCanceledException>(async()=>await tx.CopyAsync(()=>cb.WriteText("new field"),()=>false,CancellationToken.None));
+ var cb=new FakeClipboard("old",[]); bool focused=true;
+ using(var tx=new ClipboardTransaction(cb))
+ await ThrowsAsync<OperationCanceledException>(async()=>await tx.CopyAsync(()=>{cb.WriteText("new field"); focused=false;},()=>focused,CancellationToken.None));
  Equal("new field",cb.Text);
+});
+await Test("lost focus before capture never sends copy or clears clipboard", async () => {
+ var cb=new FakeClipboard("original",[]); bool sent=false;
+ using(var tx=new ClipboardTransaction(cb))
+ await ThrowsAsync<OperationCanceledException>(async()=>await tx.CopyAsync(()=>sent=true,()=>false,CancellationToken.None));
+ Equal(false,sent); Equal("original",cb.Text); Equal(0u,cb.Sequence);
+});
+await Test("lost focus during clipboard preparation restores snapshot without sending copy", async () => {
+ var cb=new FakeClipboard("old",[1]); bool sent=false;
+ using(var tx=new ClipboardTransaction(cb))
+ await ThrowsAsync<OperationCanceledException>(async()=>await tx.CopyAsync(()=>sent=true,()=>cb.Text!="",CancellationToken.None));
+ Equal(false,sent); Equal("old",cb.Text); Equal(1,cb.Binary.Length);
+});
+await Test("concurrent clipboard change during read is not claimed or overwritten", async () => {
+ var cb=new FakeClipboard("old",[]) { ChangeOnRead=true };
+ using(var tx=new ClipboardTransaction(cb))
+ await ThrowsAsync<IOException>(async()=>await tx.CopyAsync(()=>cb.WriteText("captured"),()=>true,CancellationToken.None));
+ Equal("external",cb.Text);
 });
 await Test("Ollama contract disables reasoning and streaming", async () => {
  using var client=new OllamaClient(new Settings(),new FakeHandler(async request=>{
@@ -453,10 +472,10 @@ static void PrintChained(string header, Exception ex) {
 
 sealed class FakeClipboard(string text,byte[] binary) : IClipboardPort
 {
- public string Text=text; public byte[] Binary=binary; public bool ChangeOnSnapshot; public uint Sequence{get;private set;}
+ public string Text=text; public byte[] Binary=binary; public bool ChangeOnSnapshot, ChangeOnRead; public uint Sequence{get;private set;}
  public object Snapshot(){var snap=(Text,(byte[])Binary.Clone()); if(ChangeOnSnapshot)WriteText("external"); return snap;}
  public void WriteText(string s){Text=s;Binary=[];Sequence++;}
- public string? ReadText()=>Text;
+ public string? ReadText(){var read=Text; if(ChangeOnRead)WriteText("external"); return read;}
  public void Restore(object snapshot){var s=((string,byte[]))snapshot;Text=s.Item1;Binary=s.Item2;Sequence++;}
 }
 sealed class FakeHandler(Func<HttpRequestMessage,Task<HttpResponseMessage>> send) : HttpMessageHandler

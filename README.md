@@ -4,7 +4,15 @@
 
 Windows 后台输入翻译工具。写完中文，快速按两次空格，通过本机 Ollama 翻译；也支持选区中英互译。适用于日常聊天、商务沟通，不自动发送消息。
 
-最新版本：**1.1.3**，构建标识 `ST-20261206-V113-Memory`。作者：方赋海（Linthon）。
+当前版本 **1.1.4**，构建标识 `ST-20261220-V114-Daily`。作者为方赋海（Linthon）。
+
+**[下载空格翻译 1.1.4 · Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)** · [更新说明](docs/RELEASE-1.1.4.md) · [SHA-256 校验值](downloads/SHA256.txt)
+
+## 1.1.4 日常翻译与启动恢复
+
+- **长句和日期**。改善含 3D 打印的长句翻译，保留推测语气。两位年份按原文保留，例如“27年一月”译为 `January ’27`。
+- **日常回复**。区分“还有货”和“还有货吗？”，检查询价时谁在帮谁。部分库存、询价、产品信息和发货日期表达无需等待模型。
+- **启动和纠错**。模型准备期间仍可使用已确认短句、内置短语和整词命中的自定义词库。管理窗口支持搜索和撤销标错。开机启动仍指向旧版时，可在主窗口更新路径。
 
 ## 1.1.3 优化了什么
 
@@ -17,18 +25,17 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 - **完善开机自动准备**：启动时自动连接 Ollama；服务未启动则尝试后台启动，等待就绪后预热已有模型，解决还要手动点击“准备模型”的问题。
 - **失败可恢复**：启动等待有重试次数和时间上限，退出可取消；保留暂停状态，不自动下载缺失模型。首次尚未安装服务或模型时，仍需手动准备。
 
-延续金额/日期/季度区间保护、多行包装说明、常用快速回复、TXT 自定义词库和日志导出。法、土、泰、日、俄、西、韩仍属试用方向，仅交付剪贴板。详见 [本版发布说明](docs/RELEASE-1.1.2.md)、[功能说明](docs/FEATURES-1.1.md) 和 [词库模板](docs/glossary-example.txt)。
+延续金额/日期/季度区间保护、多行包装说明、常用快速回复、TXT 自定义词库和日志导出。法、土、泰、日、俄、西、韩仍属试用方向，仅交付剪贴板。详见 [1.1.2 发布说明](docs/RELEASE-1.1.2.md)、[功能说明](docs/FEATURES-1.1.md) 和 [词库模板](docs/glossary-example.txt)。
 
 ## 下载
 
-- [下载 1.1.3 Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.3-win-x64.zip)
+- [推荐下载 1.1.4 Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.4-win-x64.zip)
+- [上一版 1.1.3 Windows x64 ZIP](https://github.com/fangfuhai/empty-space-translation/raw/refs/heads/main/downloads/SpaceTranslate-1.1.3-win-x64.zip)
 - [下载包 SHA-256 校验值](downloads/SHA256.txt)
-
-当前源码及推荐下载对应 **1.1.3**，保留 1.1.2 安装包供回退。
 
 完整解压后运行 `SpaceTranslate.exe`，保留全部配套文件。需要 .NET 8 Windows Desktop Runtime x64 和本地 Ollama 模型。
 
-**从旧目录升级且已经开启自启动时，请在新版中取消后重新勾选一次**，将启动项更新到新版路径。
+**升级时请从托盘退出旧版，再运行新版。** 如果开机启动仍指向其他版本，在 1.1.4 主窗口点击「改用当前版本」即可更新路径。
 
 ## 使用方式
 
@@ -47,10 +54,10 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 
 1. 使用 Windows 10 / 11 x64，安装并启动 [Ollama](https://ollama.com/download/windows)。下载模型需要网络，已准备好的本地模型可用于离线翻译。
 2. 当前用户验证配置为 `qwen2.5:7b`；全新配置的源码默认值仍为 `qwen3:4b`。程序按配置使用模型，已有用户保留原配置即可，不会自动换成更大的模型。
-3. 本次本地包位于 `release-v1.1.3/`，依赖 .NET 8 Windows Desktop Runtime x64。EXE、DLL、deps.json、runtimeconfig.json 四个文件必须保留在同一目录。Git 仓库不包含本地发布目录，源码构建方式见下文。
+3. 下载上方 Windows x64 ZIP 并完整解压。安装 .NET 8 Windows Desktop Runtime x64，保留同目录中的 EXE、DLL、deps.json 和 runtimeconfig.json 四个文件。
 4. 双击 SpaceTranslate.exe，程序自动连接/启动 Ollama 并预热已有模型，等待“准备好了”。首次缺少模型时才需要点击“准备模型”下载配置中指定的模型；日常启动无需重复点击。
 5. 先用记事本测试双空格；英文译中文请选中文字后按 Ctrl+Alt+Z。升级时从托盘退出旧程序，再启动新版，避免同时运行多个版本。
-6. 需要开机启动时，勾选主窗口底部“登录 Windows 后自动启动（后台运行）”。默认关闭；移动程序目录后取消再重新勾选。新版自动连接/启动 Ollama 并预热已有模型。旧启动项请取消并重新勾选以更新路径。
+6. 需要开机启动时，勾选主窗口底部「登录 Windows 后自动启动（后台运行）」。默认关闭。已有启动项指向其他位置时，点击「改用当前版本」。
 
 ## 配置与资源
 
@@ -73,7 +80,7 @@ Windows 后台输入翻译工具。写完中文，快速按两次空格，通过
 
 ## 隐私和排错
 
-只接受本机 Ollama HTTP 地址，没有云翻译回退、聊天数据库或会话记忆。个人配置、日志、模型不随源码发布。诊断日志记录任务阶段、数量和错误信息，分享前仍应检查并去除个人路径或意外敏感内容。
+只接受本机 Ollama HTTP 地址。每次模型请求只包含本次待译内容和系统提示。开启短句记忆后，符合条件的候选、确认译文和主动标错的样本以明文保存在本机，可在管理窗口清空。个人配置、记忆、日志和模型不随源码发布。诊断日志记录任务阶段、数量和错误信息，分享前仍应检查并去除个人路径或意外敏感内容。
 
 剪贴板不需要预先有文字。捕获失败时保留原文；剪贴板交付失败时保留当前结果，供托盘重试复制。复现问题时记录版本、快捷键、翻译方向、界面提示、是否切窗/继续输入和去隐私后的测试文字即可，勿公开私人聊天或完整配置。
 
@@ -86,8 +93,8 @@ C# / .NET 8 WinForms。需要 Windows 和 .NET 8 SDK。入口为 [App.cs](source
 dotnet run --project source/tests/Tests.csproj
 dotnet run --project source/regression/Regression.csproj
 
-# 当前源码为 1.1.3
-dotnet build source/src/SpaceTranslate.csproj -c Release -p:SelfContained=false -p:PublishSingleFile=false -o release-v1.1.3
+# 当前源码为 1.1.4
+dotnet build source/src/SpaceTranslate.csproj -c Release -p:SelfContained=false -p:PublishSingleFile=false -o release-v1.1.4
 
 # 可选自包含发布，体积更大
 dotnet publish source/src/SpaceTranslate.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o release-self-contained
@@ -96,9 +103,10 @@ dotnet publish source/src/SpaceTranslate.csproj -c Release -r win-x64 --self-con
 dotnet run --project source/regression/Regression.csproj -- live-feedback
 dotnet run --project source/regression/Regression.csproj -- live-october
 dotnet run --project source/regression/Regression.csproj -- live-november
+dotnet run --project source/regression/Regression.csproj -- live-daily
 ```
 
-1.1.3 验证：基础 52 PASS、定向 44 PASS，0 FAIL / 0 SKIP，构建 0 警告 / 0 错误。用户反馈速度不错；真实输入框的双退格兼容性仍需持续验收。见 [1.1.3 发布说明](docs/RELEASE-1.1.3.md)。
+1.1.4 的基础测试 55 项和定向测试 57 项全部通过。初步试用确认长句能返回译文。不同输入框、登录启动和长时间运行仍需更多验证。见 [1.1.4 验证记录](docs/RELEASE-1.1.4.md) 和 [1.1.3 发布说明](docs/RELEASE-1.1.3.md)。
 
 1.1.2 历史验证：基础测试 **52 PASS**、定向测试 **39 PASS**，均 **0 FAIL / 0 SKIP**；真实模型 7 条样本返回，并人工审阅意愿、能力、否定、条件和不确定性。构建 0 警告 / 0 错误。实际注销/登录后的完整自启动仍待用户验收；模拟服务测试和样本返回不能证明所有场景与语义均正确。见 [详细验证说明](docs/RELEASE-1.1.2.md)。
 
